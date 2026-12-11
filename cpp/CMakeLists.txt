@@ -6,8 +6,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_FLAGS   "${CMAKE_C_FLAGS} -O2 -fPIC -Wall -fvisibility=hidden")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -fPIC -Wall -fvisibility=hidden")
 
-# Загружаем ImGui
 include(FetchContent)
+
+# ImGui
 FetchContent_Declare(
   imgui
   GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -24,7 +25,12 @@ add_library(imgui_lib STATIC
 )
 target_include_directories(imgui_lib PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 
-# Загружаем Dobby (master ветка)
+# Dobby (отключаем ARM, собираем только x86_64)
+set(DOBBY_ARCH_ARM OFF CACHE BOOL "" FORCE)
+set(DOBBY_ARCH_ARM64 OFF CACHE BOOL "" FORCE)
+set(DOBBY_ARCH_X86 OFF CACHE BOOL "" FORCE)
+set(DOBBY_ARCH_X64 ON CACHE BOOL "" FORCE)
+
 FetchContent_Declare(
   Dobby
   GIT_REPOSITORY https://github.com/jmpews/Dobby.git
