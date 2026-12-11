@@ -1,5 +1,6 @@
-// libaimbot.cpp — Standoff 2 aimbot + ESP + ImGui Menu
+// libaimbot.cpp — Standoff 2 aimbot + ESP + ImGui Menu (Свой хукер)
 #include <android/log.h>
+#include <android/input.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -8,12 +9,11 @@
 #include <stdint.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
-#include <android/input.h>
+#include <sys/mman.h>
 #include <mutex>
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
-#include "dobby.h"
 
 #define LOG_TAG "zeroaim"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -334,7 +334,35 @@ static void aim_once() {
 }
 
 // ============================================================
-// IMGUI OVERLAY & HOOKS
+// INLINE HOOK (x86_64)
+// ============================================================
+static void* hook_function(void* target, void* hook) {
+    if (!target || !hook) return nullptr;
+    uintptr_t page_size = sysconf(_SC_PAGESIZE);
+    uintptr_t start = (uintptr_t)target & ~(page_size - 1);
+    size_t len = ((uintptr_t)target + 12) - start;
+    len = (len + page_size - 1) & ~(page_size - 1);
+    mprotect((void*)start, len, PROT_READ | PROT_WRITE | PROT_EXEC);
+
+    uint8_t* tramp = (uint8_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memcpy(tramp, target, 12);
+
+    uint8_t jump_back[12] = {0x48, 0xB8};
+    void* ret_addr = (uint8_t*)target + 12;
+    memcpy(jump_back + 2, &ret_addr, 8);
+    jump_back[10] = 0xFF; jump_back[11] = 0xE0;
+    memcpy(tramp + 12, jump_back, 12);
+
+    uint8_t patch[12] = {0x48, 0xB8};
+    memcpy(patch + 2, &hook, 8);
+    patch[10] = 0xFF; patch[11] = 0xE0;
+    memcpy(target, patch, 12);
+    __builtin___clear_cache((char*)target, (char*)target + 12);
+    return tramp;
+}
+
+// ============================================================
+// IMGUI OVERLAY
 // ============================================================
 int imgui_h = 0;
 int imgui_w = 0;
@@ -423,12 +451,12 @@ static void* aim_thread(void*) {
     R(class_get_field_from_name) R(field_get_value)
     #undef R
 
-    // Hooks
+    // Custom Hooks
     void* egl = dlopen("libEGL.so", RTLD_LAZY);
-    if (egl) DobbyHook(dlsym(egl, "eglSwapBuffers"), (dobby_dummy_func_t)hook_eglSwapBuffers, (dobby_dummy_func_t*)&orig_eglSwapBuffers);
+    if (egl) orig_eglSwapBuffers = (eglSwapBuffers_t)hook_function(dlsym(egl, "eglSwapBuffers"), (void*)hook_eglSwapBuffers);
     
     void* andr = dlopen("libandroid.so", RTLD_LAZY);
-    if (andr) DobbyHook(dlsym(andr, "AMotionEvent_getAction"), (dobby_dummy_func_t)hook_getAction, (dobby_dummy_func_t*)&orig_getAction);
+    if (andr) orig_getAction = (AMotionEvent_getAction_t)hook_function(dlsym(andr, "AMotionEvent_getAction"), (void*)hook_getAction);
 
     sleep(12);
 
