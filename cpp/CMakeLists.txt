@@ -8,7 +8,7 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -fPIC -Wall -fvisibility=hidden")
 
 include(FetchContent)
 
-# ImGui
+# Только ImGui
 FetchContent_Declare(
   imgui
   GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -25,22 +25,9 @@ add_library(imgui_lib STATIC
 )
 target_include_directories(imgui_lib PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 
-# Dobby (отключаем ARM, собираем только x86_64)
-set(DOBBY_ARCH_ARM OFF CACHE BOOL "" FORCE)
-set(DOBBY_ARCH_ARM64 OFF CACHE BOOL "" FORCE)
-set(DOBBY_ARCH_X86 OFF CACHE BOOL "" FORCE)
-set(DOBBY_ARCH_X64 ON CACHE BOOL "" FORCE)
-
-FetchContent_Declare(
-  Dobby
-  GIT_REPOSITORY https://github.com/jmpews/Dobby.git
-  GIT_TAG master
-)
-FetchContent_MakeAvailable(Dobby)
-
 add_executable(injector injector.c)
 target_link_libraries(injector dl)
 
 add_library(aimbot SHARED libaimbot.cpp)
-target_link_libraries(aimbot log dl android EGL GLESv3 imgui_lib dobby)
+target_link_libraries(aimbot log dl android EGL GLESv3 imgui_lib)
 set_target_properties(aimbot PROPERTIES OUTPUT_NAME "aimbot")
