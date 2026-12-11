@@ -5,6 +5,7 @@ import android.content.res.AssetManager;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -31,7 +32,19 @@ public class MainActivity extends Activity {
 
         Button btn = new Button(this);
         btn.setText("INJECT");
-        btn.setOnClickListener(v -> new Thread(this::inject).start());
+        
+        // Классический слушатель вместо лямбды
+        btn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        inject();
+                    }
+                }).start();
+            }
+        });
 
         logInner = new TextView(this);
         logInner.setTextSize(11);
@@ -45,9 +58,14 @@ public class MainActivity extends Activity {
         setContentView(sv);
     }
 
-    void say(String s) {
+    void say(final String s) {
         Log.i(TAG, s);
-        runOnUiThread(() -> logInner.append(s + "\n"));
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                logInner.append(s + "\n");
+            }
+        });
     }
 
     File extract(String name) throws Exception {
@@ -105,4 +123,4 @@ public class MainActivity extends Activity {
             say("fail: " + t);
         }
     }
-    }
+}
