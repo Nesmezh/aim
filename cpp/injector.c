@@ -1,6 +1,4 @@
-// injector.c — Android x86_64 ptrace dlopen injector
-// usage: injector <pid> <abs-path-to-lib.so>
-
+// injector.c — ARM64 Ptrace dlopen injector
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,14 +6,20 @@
 #include <errno.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <signal.h>
 #include <sys/ptrace.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <sys/user.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
+#include <asm/ptrace.h>
+#include <linux/elf.h>
 
 #ifndef RTLD_NOW
 #define RTLD_NOW 2
+#endif
+#ifndef NT_PRSTATUS
+#define NT_PRSTATUS 1
 #endif
 
 static unsigned long module_base(pid_t pid, const char *name) {
@@ -69,37 +73,57 @@ static int write_mem(pid_t pid, unsigned long addr, const void *buf, size_t len)
     return 0;
 }
 
+static int get_regs(pid_t pid, struct user_pt_regs *regs) {
+    struct iovec io = { .iov_base = regs, .iov_len = sizeof(*regs) };
+    if (ptrace(PTRACE_GETREGSET, pid, (void*)NT_PRSTATUS, &io) == -1) return -1;
+    return 0;
+}
+
+static int set_regs(pid_t pid, struct user_pt_regs *regs) {
+    struct iovec io = { .iov_base = regs, .iov_len = sizeof(*regs) };
+    if (ptrace(PTRACE_SETREGSET, pid, (void*)NT_PRSTATUS, &io) == -1) return -1;
+    return 0;
+}
+
 static unsigned long remote_call(pid_t pid, unsigned long fn,
-                                 unsigned long a0, unsigned long a1, unsigned long a2) {
-    struct user_regs_struct regs, saved;
-    if (ptrace(PTRACE_GETREGS, pid, 0, &regs) == -1) return 0;
+                                 unsigned long a0, unsigned long a1, unsigned long a2,
+                                 unsigned long a3, unsigned long a4, unsigned long a5) {
+    struct user_pt_regs regs, saved;
+    if (get_regs(pid, &regs) == -1) return 0;
     saved = regs;
 
-    unsigned long sp = regs.rsp - 8;
-    unsigned long zero = 0;
-    if (write_mem(pid, sp, &zero, 8) != 0) return 0;
+    // Аргументы ARM64 (x0 - x5)
+    regs.regs[0] = a0;
+    regs.regs[1] = a1;
+    regs.regs[2] = a2;
+    regs.regs[3] = a3;
+    regs.regs[4] = a4;
+    regs.regs[5] = a5;
+    
+    // PC (Instruction Pointer)
+    regs.pc = fn;
+    // LR (Link Register). Ставим 0, чтобы при возврате словить SIGSEGV
+    regs.regs[30] = 0; 
 
-    regs.rsp = sp;
-    regs.rip = fn;
-    regs.rdi = a0;
-    regs.rsi = a1;
-    regs.rdx = a2;
-    regs.rax = 0;
-
-    if (ptrace(PTRACE_SETREGS, pid, 0, &regs) == -1) return 0;
+    if (set_regs(pid, &regs) == -1) return 0;
     if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) return 0;
 
     int status = 0;
     if (waitpid(pid, &status, 0) == -1) return 0;
-    if (!WIFSTOPPED(status)) {
-        fprintf(stderr, "child not stopped: 0x%x\n", status);
-        return 0;
+    
+    unsigned long ret = 0;
+    if (WIFSTOPPED(status)) {
+        int sig = WSTOPSIG(status);
+        // Ожидаем SIGSEGV (при возврате на 0) или SIGTRAP
+        if (sig == SIGSEGV || sig == SIGTRAP) {
+            if (get_regs(pid, &regs) == 0) {
+                ret = regs.regs[0]; // Возвращаемое значение
+            }
+        }
     }
-
-    if (ptrace(PTRACE_GETREGS, pid, 0, &regs) == -1) return 0;
-    unsigned long ret = regs.rax;
-
-    ptrace(PTRACE_SETREGS, pid, 0, &saved);
+    
+    // Восстанавливаем оригинальные регистры
+    set_regs(pid, &saved);
     return ret;
 }
 
@@ -132,7 +156,9 @@ int main(int argc, char **argv) {
     unsigned long mmap_addr   = target_lc + mmap_off;
 
     size_t plen = strlen(libpath) + 1;
-    unsigned long mem = remote_call(pid, mmap_addr, 0, 0x1000, PROT_READ | PROT_WRITE);
+    
+    // mmap(0, 0x1000, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+    unsigned long mem = remote_call(pid, mmap_addr, 0, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (!mem || mem == (unsigned long)-1) {
         fprintf(stderr, "mmap failed\n");
         ptrace(PTRACE_DETACH, pid, 0, 0);
@@ -144,7 +170,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    unsigned long h = remote_call(pid, dlopen_addr, mem, RTLD_NOW, 0);
+    // dlopen(path, RTLD_NOW)
+    unsigned long h = remote_call(pid, dlopen_addr, mem, RTLD_NOW, 0, 0, 0, 0);
     if (!h) fprintf(stderr, "dlopen returned NULL (see logcat)\n");
     else    fprintf(stdout, "dlopen OK handle=0x%lx\n", h);
 
