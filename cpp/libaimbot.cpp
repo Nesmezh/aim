@@ -1,6 +1,4 @@
-// libaimbot.cpp — Standoff 2 aimbot, il2cpp runtime API
-// Loaded into the game process by injector.c
-
+// libaimbot.cpp — Standoff 2 aimbot + ESP + ImGui Menu
 #include <android/log.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -8,6 +6,14 @@
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <android/input.h>
+#include <mutex>
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+#include "dobby.h"
 
 #define LOG_TAG "zeroaim"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -23,13 +29,7 @@
   #define ARRAY_LEN_OFF  12
 #endif
 
-// ============================================================
-// FILL: имена классов и методов — сверить с Il2CppDumper.
-// Прогони:
-//   Il2CppDumper libil2cpp.so global-metadata.dat out/
-//   grep -nE "class (Player|Match)|LocalPlayer|AllPlayers|get_Position|get_HeadPosition|get_TeamId|get_Health|instance" out/dump.cs
-// Правь только строки ниже. Всё остальное именами не привязано.
-// ============================================================
+// FILL: имена классов
 static const char *NS_EMPTY             = "";
 static const char *CLASS_PLAYER         = "Assets.Scripts.Game.Player";
 static const char *CLASS_MATCH          = "Assets.Scripts.Game.Match";
@@ -51,7 +51,7 @@ static const char *METHOD_GET_ROT_T     = "get_rotation";
 static const char *METHOD_SET_ROT_T     = "set_rotation";
 static const char *METHOD_MATCH_INST    = "get_Instance";
 static const char *FIELD_MATCH_INST     = "instance";
-// ============================================================
+static const char *METHOD_W2S           = "WorldToScreenPoint";
 
 typedef void*  (*fn_domain_get)();
 typedef void** (*fn_domain_get_assemblies)(void*, size_t*);
@@ -73,6 +73,7 @@ static fn_field_get_value            p_field_get_value;
 
 struct Config {
     bool  enabled      = true;
+    bool  esp          = true;
     float fov          = 180.0f;
     float smooth       = 1.0f;
     float max_distance = 400.0f;
@@ -95,12 +96,8 @@ static Quat quat_from_forward(Vec3 fwd) {
     fwd = vnorm(fwd);
     Vec3 up = {0,1,0};
     if (fabsf(fwd.y) > 0.99f) up = {0,0,1};
-    Vec3 right = vnorm({ up.y*fwd.z - up.z*fwd.y,
-                         up.z*fwd.x - up.x*fwd.z,
-                         up.x*fwd.y - up.y*fwd.x });
-    up = { fwd.y*right.z - fwd.z*right.y,
-           fwd.z*right.x - fwd.x*right.z,
-           fwd.x*right.y - fwd.y*right.x };
+    Vec3 right = vnorm({ up.y*fwd.z - up.z*fwd.y, up.z*fwd.x - up.x*fwd.z, up.x*fwd.y - up.y*fwd.x });
+    up = { fwd.y*right.z - fwd.z*right.y, fwd.z*right.x - fwd.x*right.z, fwd.x*right.y - fwd.y*right.x };
     float m00=right.x,m01=up.x,m02=fwd.x;
     float m10=right.y,m11=up.y,m12=fwd.y;
     float m20=right.z,m21=up.z,m22=fwd.z;
@@ -142,9 +139,7 @@ static inline void* invoke(void* m, void* o, void** a) {
 }
 static inline int32_t box_i32(void* b) { return b ? *(int32_t*)((char*)b + OBJ_DATA_OFF) : 0; }
 static inline Vec3    box_v3 (void* b) { return b ? *(Vec3*)((char*)b + OBJ_DATA_OFF)    : Vec3{0,0,0}; }
-static inline void*   arr_at (void* a, int32_t i) {
-    return *(void**)((char*)a + ARRAY_DATA_OFF + (size_t)i * sizeof(void*));
-}
+static inline void*   arr_at (void* a, int32_t i) { return *(void**)((char*)a + ARRAY_DATA_OFF + (size_t)i * sizeof(void*)); }
 static inline int32_t arr_len(void* a) { return *(int32_t*)((char*)a + ARRAY_LEN_OFF); }
 
 static void* list_items(void* list) {
@@ -182,6 +177,7 @@ static void* m_getTransform = nullptr;
 static void* m_getRot       = nullptr;
 static void* m_setRot       = nullptr;
 static void* m_getPosT      = nullptr;
+static void* m_w2s          = nullptr;
 static void* s_matchInstance = nullptr;
 
 static bool init_classes() {
@@ -193,10 +189,7 @@ static bool init_classes() {
     void* image = nullptr;
     for (size_t i = 0; i < n; i++) {
         void* img = p_assembly_get_image(asms[i]);
-        if (p_class_from_name(img, NS_EMPTY, CLASS_PLAYER)) {
-            image = img;
-            break;
-        }
+        if (p_class_from_name(img, NS_EMPTY, CLASS_PLAYER)) { image = img; break; }
     }
     if (!image) { LOGE("game image not found"); return false; }
 
@@ -224,6 +217,7 @@ static bool init_classes() {
     if (kCamera) {
         m_getMainCam   = p_class_get_method_from_name(kCamera, METHOD_CAM_MAIN,      0);
         m_getTransform = p_class_get_method_from_name(kCamera, METHOD_GET_TRANSFORM, 0);
+        m_w2s          = p_class_get_method_from_name(kCamera, METHOD_W2S,           1);
     }
     if (kTransform) {
         m_getPosT = p_class_get_method_from_name(kTransform, METHOD_GET_POS_T, 0);
@@ -235,10 +229,15 @@ static bool init_classes() {
     return true;
 }
 
+// --- ESP DATA ---
+struct EspData { ImVec2 head; ImVec2 feet; int health; };
+static EspData g_esp[64];
+static int g_esp_count = 0;
+static std::mutex g_esp_mutex;
+
 struct Target { void* p; float score; Vec3 head; };
 
 static void aim_once() {
-    if (!cfg.enabled) return;
     if (!init_classes()) return;
 
     void* match = s_matchInstance;
@@ -265,30 +264,51 @@ static void aim_once() {
 
     void* items = list_items(all);
     int32_t n = 0;
-    bool is_array = false;
-    if (items) {
-        n = list_size(all);
-    } else {
-        items = all;
-        n = arr_len(all);
-        is_array = true;
-    }
-    (void)is_array;
+    if (items) n = list_size(all);
+    else { items = all; n = arr_len(all); }
 
     Target best {nullptr, 1e30f, {0,0,0}};
     Vec3 cam_fwd = { 0, 0, 1 };
 
+    g_esp_mutex.lock();
+    g_esp_count = 0;
+
+    extern int imgui_h;
+
     for (int32_t i = 0; i < n; i++) {
         void* pl = arr_at(items, i);
         if (!pl || pl == local) continue;
-        if (box_i32(invoke(m_getHealth, pl, nullptr)) <= 0) continue;
-        if (box_i32(invoke(m_getTeam,   pl, nullptr)) == my_team) continue;
+        int hp = box_i32(invoke(m_getHealth, pl, nullptr));
+        if (hp <= 0) continue;
+        if (box_i32(invoke(m_getTeam, pl, nullptr)) == my_team) continue;
 
-        Vec3 tp = box_v3(invoke(cfg.head ? m_getHead : m_getPos, pl, nullptr));
-        float d = vlen(vsub(tp, my_pos));
+        Vec3 tp_head = box_v3(invoke(m_getHead, pl, nullptr));
+        Vec3 tp_feet = box_v3(invoke(m_getPos,  pl, nullptr));
+        float d = vlen(vsub(tp_head, my_pos));
+
+        // ESP W2S
+        if (cfg.esp && m_w2s && imgui_h > 0) {
+            void* p_head[] = { &tp_head };
+            Vec3 sh = box_v3(invoke(m_w2s, cam, p_head));
+            
+            void* p_feet[] = { &tp_feet };
+            Vec3 sf = box_v3(invoke(m_w2s, cam, p_feet));
+            
+            if (sh.z > 0.1f && sf.z > 0.1f) {
+                if (g_esp_count < 64) {
+                    g_esp[g_esp_count].head = ImVec2(sh.x, imgui_h - sh.y);
+                    g_esp[g_esp_count].feet = ImVec2(sf.x, imgui_h - sf.y);
+                    g_esp[g_esp_count].health = hp;
+                    g_esp_count++;
+                }
+            }
+        }
+
+        // AIMBOT logic
+        if (!cfg.enabled) continue;
         if (d > cfg.max_distance) continue;
 
-        Vec3 to  = vnorm(vsub(tp, cam_pos));
+        Vec3 to  = vnorm(vsub(tp_head, cam_pos));
         float dot = vdot(to, cam_fwd);
         if (dot < -1.0f) dot = -1.0f;
         if (dot >  1.0f) dot =  1.0f;
@@ -296,13 +316,11 @@ static void aim_once() {
         if (ang > cfg.fov) continue;
 
         float score = d + ang * 2.0f;
-        if (score < best.score) {
-            best.p = pl;
-            best.score = score;
-            best.head = tp;
-        }
+        if (score < best.score) { best.p = pl; best.score = score; best.head = tp_head; }
     }
-    if (!best.p) return;
+    g_esp_mutex.unlock();
+
+    if (!cfg.enabled || !best.p) return;
 
     Vec3 dir  = vnorm(vsub(best.head, cam_pos));
     Quat want = quat_from_forward(dir);
@@ -315,27 +333,103 @@ static void aim_once() {
     invoke(m_setRot, cam_tr, params);
 }
 
+// ============================================================
+// IMGUI OVERLAY & HOOKS
+// ============================================================
+int imgui_h = 0;
+int imgui_w = 0;
+static bool imgui_init = false;
+
+typedef EGLBoolean (*eglSwapBuffers_t)(EGLDisplay dpy, EGLSurface surf);
+static eglSwapBuffers_t orig_eglSwapBuffers = nullptr;
+
+static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+    if (!imgui_init) {
+        eglQuerySurface(dpy, surf, EGL_WIDTH, &imgui_w);
+        eglQuerySurface(dpy, surf, EGL_HEIGHT, &imgui_h);
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(imgui_w, imgui_h);
+        ImGui_ImplOpenGL3_Init("#version 300 es");
+        imgui_init = true;
+    }
+
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui::NewFrame();
+
+    // Draw Menu
+    ImGui::SetNextWindowSize(ImVec2(250, 180), ImGuiCond_FirstUseEver);
+    ImGui::Begin("ZeroAim Menu", nullptr, ImGuiWindowFlags_NoCollapse);
+    ImGui::Checkbox("Enable Aimbot", &cfg.enabled);
+    ImGui::Checkbox("Enable ESP", &cfg.esp);
+    ImGui::Checkbox("Aim at Head", &cfg.head);
+    ImGui::SliderFloat("FOV", &cfg.fov, 0.0f, 180.0f, "%.0f");
+    ImGui::SliderFloat("Smooth", &cfg.smooth, 1.0f, 10.0f, "%.1f");
+    ImGui::End();
+
+    // Draw ESP
+    if (cfg.esp) {
+        g_esp_mutex.lock();
+        ImDrawList* draw = ImGui::GetBackgroundDrawList();
+        for (int i = 0; i < g_esp_count; i++) {
+            float h = g_esp[i].feet.y - g_esp[i].head.y;
+            float w = h * 0.5f;
+            if (h > 5.0f) {
+                ImU32 color = IM_COL32(0, 255, 0, 255);
+                draw->AddRect(ImVec2(g_esp[i].head.x - w/2, g_esp[i].head.y), 
+                              ImVec2(g_esp[i].head.x + w/2, g_esp[i].feet.y), color, 0, 0, 1.5f);
+            }
+        }
+        g_esp_mutex.unlock();
+    }
+
+    ImGui::Render();
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    return orig_eglSwapBuffers(dpy, surf);
+}
+
+typedef int32_t (*AMotionEvent_getAction_t)(const AInputEvent* ev);
+static AMotionEvent_getAction_t orig_getAction = nullptr;
+static int32_t hook_getAction(const AInputEvent* ev) {
+    int32_t action = orig_getAction(ev);
+    if (!imgui_init) return action;
+    
+    int masked = action & AMOTION_EVENT_ACTION_MASK;
+    if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_MOVE || masked == AMOTION_EVENT_ACTION_UP) {
+        float x = AMotionEvent_getX(ev, 0);
+        float y = AMotionEvent_getY(ev, 0);
+        
+        ImGuiIO& io = ImGui::GetIO();
+        if (masked == AMOTION_EVENT_ACTION_DOWN) { io.MousePos = ImVec2(x, y); io.MouseDown[0] = true; }
+        else if (masked == AMOTION_EVENT_ACTION_UP) { io.MouseDown[0] = false; }
+        else if (masked == AMOTION_EVENT_ACTION_MOVE) { io.MousePos = ImVec2(x, y); }
+    }
+    return action;
+}
+
 static void* aim_thread(void*) {
     void* handle = nullptr;
     for (int i = 0; i < 120 && !handle; i++) {
         handle = dlopen("libil2cpp.so", RTLD_NOW);
         if (!handle) usleep(500000);
     }
-    if (!handle) { LOGE("libil2cpp not mapped"); return nullptr; }
+    if (!handle) return nullptr;
 
     #define R(name) p_##name = (fn_##name)dlsym(handle, "il2cpp_" #name); \
         if (!p_##name) { LOGE("missing il2cpp_" #name); return nullptr; }
-    R(domain_get)
-    R(domain_get_assemblies)
-    R(assembly_get_image)
-    R(class_from_name)
-    R(class_get_method_from_name)
-    R(runtime_invoke)
-    R(class_get_field_from_name)
-    R(field_get_value)
+    R(domain_get) R(domain_get_assemblies) R(assembly_get_image)
+    R(class_from_name) R(class_get_method_from_name) R(runtime_invoke)
+    R(class_get_field_from_name) R(field_get_value)
     #undef R
 
-    LOGI("il2cpp API resolved, waiting for game");
+    // Hooks
+    void* egl = dlopen("libEGL.so", RTLD_LAZY);
+    if (egl) DobbyHook(dlsym(egl, "eglSwapBuffers"), (dobby_dummy_func_t)hook_eglSwapBuffers, (dobby_dummy_func_t*)&orig_eglSwapBuffers);
+    
+    void* andr = dlopen("libandroid.so", RTLD_LAZY);
+    if (andr) DobbyHook(dlsym(andr, "AMotionEvent_getAction"), (dobby_dummy_func_t)hook_getAction, (dobby_dummy_func_t*)&orig_getAction);
+
     sleep(12);
 
     while (true) {
