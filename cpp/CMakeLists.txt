@@ -24,11 +24,11 @@ add_library(imgui_lib STATIC
 )
 target_include_directories(imgui_lib PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 
-# Загружаем Dobby (для хуков)
+# Загружаем Dobby (master ветка)
 FetchContent_Declare(
   Dobby
   GIT_REPOSITORY https://github.com/jmpews/Dobby.git
-  GIT_TAG 1.0.0
+  GIT_TAG master
 )
 FetchContent_MakeAvailable(Dobby)
 
