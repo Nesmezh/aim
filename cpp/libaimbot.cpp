@@ -1,4 +1,4 @@
-// libaimbot.cpp — Standoff 2 aimbot + ESP + ImGui Menu (ARM64)
+// libaimbot.cpp — Standoff 2 aimbot + ESP + ImGui Menu (x86_64)
 #include <android/log.h>
 #include <android/input.h>
 #include <dlfcn.h>
@@ -29,7 +29,6 @@
   #define ARRAY_LEN_OFF  12
 #endif
 
-// FILL: имена классов
 static const char *NS_EMPTY             = "";
 static const char *CLASS_PLAYER         = "Assets.Scripts.Game.Player";
 static const char *CLASS_MATCH          = "Assets.Scripts.Game.Match";
@@ -229,7 +228,6 @@ static bool init_classes() {
     return true;
 }
 
-// --- ESP DATA ---
 struct EspData { ImVec2 head; ImVec2 feet; int health; };
 static EspData g_esp[64];
 static int g_esp_count = 0;
@@ -259,13 +257,11 @@ static void aim_once() {
     if (!cam_tr) return;
     Vec3 cam_pos = box_v3(invoke(m_getPosT, cam_tr, nullptr));
 
-    // Направление взгляда из кватерниона поворота камеры.
     Vec3 cam_fwd = { 0, 0, 1 };
     {
         void* rot_box = invoke(m_getRot, cam_tr, nullptr);
         if (rot_box) {
             Quat q = *(Quat*)((char*)rot_box + OBJ_DATA_OFF);
-            // rotate (0,0,1) by q
             Vec3 f = {
                 2.0f*(q.x*q.z + q.w*q.y),
                 2.0f*(q.y*q.z - q.w*q.x),
@@ -301,14 +297,13 @@ static void aim_once() {
         Vec3 tp_feet = box_v3(invoke(m_getPos,  pl, nullptr));
         float d = vlen(vsub(tp_head, my_pos));
 
-        // ESP W2S
         if (cfg.esp && m_w2s && imgui_h > 0) {
             void* p_head[] = { &tp_head };
             Vec3 sh = box_v3(invoke(m_w2s, cam, p_head));
-
+            
             void* p_feet[] = { &tp_feet };
             Vec3 sf = box_v3(invoke(m_w2s, cam, p_feet));
-
+            
             if (sh.z > 0.1f && sf.z > 0.1f) {
                 if (g_esp_count < 64) {
                     g_esp[g_esp_count].head = ImVec2(sh.x, imgui_h - sh.y);
@@ -319,7 +314,6 @@ static void aim_once() {
             }
         }
 
-        // AIMBOT logic
         if (!cfg.enabled) continue;
         if (d > cfg.max_distance) continue;
 
@@ -348,42 +342,32 @@ static void aim_once() {
     invoke(m_setRot, cam_tr, params);
 }
 
-// ============================================================
-// INLINE HOOK (ARM64)
-// ldr x17, #8 ; br x17 ; .quad <addr>  = 16 байт
-// ============================================================
+// x86_64 Inline Hook
 static void* hook_function(void* target, void* hook) {
     if (!target || !hook) return nullptr;
-
     uintptr_t page_size = sysconf(_SC_PAGESIZE);
     uintptr_t start = (uintptr_t)target & ~(page_size - 1);
-    size_t len = ((uintptr_t)target + 16) - start;
+    size_t len = ((uintptr_t)target + 12) - start;
     len = (len + page_size - 1) & ~(page_size - 1);
     mprotect((void*)start, len, PROT_READ | PROT_WRITE | PROT_EXEC);
 
-    uint8_t* tramp = (uint8_t*)mmap(nullptr, 4096,
-        PROT_READ | PROT_WRITE | PROT_EXEC,
-        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    memcpy(tramp, target, 16);
+    uint8_t* tramp = (uint8_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memcpy(tramp, target, 12);
 
-    // ldr x17, #8 ; br x17 ; .quad <return addr>
-    uint8_t jump_back[16] = {0x51,0x00,0x00,0x58, 0x20,0x02,0x1F,0xD6};
-    void* ret_addr = (uint8_t*)target + 16;
-    memcpy(jump_back + 8, &ret_addr, 8);
-    memcpy(tramp + 16, jump_back, 16);
+    uint8_t jump_back[12] = {0x48, 0xB8};
+    void* ret_addr = (uint8_t*)target + 12;
+    memcpy(jump_back + 2, &ret_addr, 8);
+    jump_back[10] = 0xFF; jump_back[11] = 0xE0;
+    memcpy(tramp + 12, jump_back, 12);
 
-    // ldr x17, #8 ; br x17 ; .quad <hook>
-    uint8_t patch[16] = {0x51,0x00,0x00,0x58, 0x20,0x02,0x1F,0xD6};
-    memcpy(patch + 8, &hook, 8);
-
-    memcpy(target, patch, 16);
-    __builtin___clear_cache((char*)target, (char*)target + 16);
+    uint8_t patch[12] = {0x48, 0xB8};
+    memcpy(patch + 2, &hook, 8);
+    patch[10] = 0xFF; patch[11] = 0xE0;
+    memcpy(target, patch, 12);
+    __builtin___clear_cache((char*)target, (char*)target + 12);
     return tramp;
 }
 
-// ============================================================
-// IMGUI OVERLAY
-// ============================================================
 int imgui_h = 0;
 int imgui_w = 0;
 static bool imgui_init = false;
@@ -405,7 +389,6 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
 
-    // Draw Menu
     ImGui::SetNextWindowSize(ImVec2(250, 180), ImGuiCond_FirstUseEver);
     ImGui::Begin("ZeroAim Menu", nullptr, ImGuiWindowFlags_NoCollapse);
     ImGui::Checkbox("Enable Aimbot", &cfg.enabled);
@@ -415,7 +398,6 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     ImGui::SliderFloat("Smooth", &cfg.smooth, 1.0f, 10.0f, "%.1f");
     ImGui::End();
 
-    // Draw ESP
     if (cfg.esp) {
         g_esp_mutex.lock();
         ImDrawList* draw = ImGui::GetBackgroundDrawList();
@@ -424,7 +406,7 @@ static EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
             float w = h * 0.5f;
             if (h > 5.0f) {
                 ImU32 color = IM_COL32(0, 255, 0, 255);
-                draw->AddRect(ImVec2(g_esp[i].head.x - w/2, g_esp[i].head.y),
+                draw->AddRect(ImVec2(g_esp[i].head.x - w/2, g_esp[i].head.y), 
                               ImVec2(g_esp[i].head.x + w/2, g_esp[i].feet.y), color, 0, 0, 1.5f);
             }
         }
@@ -442,12 +424,12 @@ static AMotionEvent_getAction_t orig_getAction = nullptr;
 static int32_t hook_getAction(const AInputEvent* ev) {
     int32_t action = orig_getAction(ev);
     if (!imgui_init) return action;
-
+    
     int masked = action & AMOTION_EVENT_ACTION_MASK;
     if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_MOVE || masked == AMOTION_EVENT_ACTION_UP) {
         float x = AMotionEvent_getX(ev, 0);
         float y = AMotionEvent_getY(ev, 0);
-
+        
         ImGuiIO& io = ImGui::GetIO();
         if (masked == AMOTION_EVENT_ACTION_DOWN) { io.MousePos = ImVec2(x, y); io.MouseDown[0] = true; }
         else if (masked == AMOTION_EVENT_ACTION_UP) { io.MouseDown[0] = false; }
@@ -471,10 +453,9 @@ static void* aim_thread(void*) {
     R(class_get_field_from_name) R(field_get_value)
     #undef R
 
-    // Custom Hooks (ARM64)
     void* egl = dlopen("libEGL.so", RTLD_LAZY);
     if (egl) orig_eglSwapBuffers = (eglSwapBuffers_t)hook_function(dlsym(egl, "eglSwapBuffers"), (void*)hook_eglSwapBuffers);
-
+    
     void* andr = dlopen("libandroid.so", RTLD_LAZY);
     if (andr) orig_getAction = (AMotionEvent_getAction_t)hook_function(dlsym(andr, "AMotionEvent_getAction"), (void*)hook_getAction);
 
