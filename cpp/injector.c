@@ -1,4 +1,4 @@
-// injector.c — ARM64 Ptrace dlopen injector
+// injector.c — x86_64 Ptrace dlopen injector
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,14 +12,11 @@
 #include <sys/wait.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
-#include <asm/ptrace.h>
+#include <sys/user.h>
 #include <linux/elf.h>
 
 #ifndef RTLD_NOW
 #define RTLD_NOW 2
-#endif
-#ifndef NT_PRSTATUS
-#define NT_PRSTATUS 1
 #endif
 
 static unsigned long module_base(pid_t pid, const char *name) {
@@ -73,37 +70,36 @@ static int write_mem(pid_t pid, unsigned long addr, const void *buf, size_t len)
     return 0;
 }
 
-static int get_regs(pid_t pid, struct user_pt_regs *regs) {
-    struct iovec io = { .iov_base = regs, .iov_len = sizeof(*regs) };
-    if (ptrace(PTRACE_GETREGSET, pid, (void*)NT_PRSTATUS, &io) == -1) return -1;
+static int get_regs(pid_t pid, struct user_regs_struct *regs) {
+    if (ptrace(PTRACE_GETREGS, pid, 0, regs) == -1) return -1;
     return 0;
 }
 
-static int set_regs(pid_t pid, struct user_pt_regs *regs) {
-    struct iovec io = { .iov_base = regs, .iov_len = sizeof(*regs) };
-    if (ptrace(PTRACE_SETREGSET, pid, (void*)NT_PRSTATUS, &io) == -1) return -1;
+static int set_regs(pid_t pid, struct user_regs_struct *regs) {
+    if (ptrace(PTRACE_SETREGS, pid, 0, regs) == -1) return -1;
     return 0;
 }
 
 static unsigned long remote_call(pid_t pid, unsigned long fn,
                                  unsigned long a0, unsigned long a1, unsigned long a2,
                                  unsigned long a3, unsigned long a4, unsigned long a5) {
-    struct user_pt_regs regs, saved;
+    struct user_regs_struct regs, saved;
     if (get_regs(pid, &regs) == -1) return 0;
     saved = regs;
 
-    // Аргументы ARM64 (x0 - x5)
-    regs.regs[0] = a0;
-    regs.regs[1] = a1;
-    regs.regs[2] = a2;
-    regs.regs[3] = a3;
-    regs.regs[4] = a4;
-    regs.regs[5] = a5;
+    // x86_64 System V ABI: rdi, rsi, rdx, rcx, r8, r9
+    regs.rdi = a0;
+    regs.rsi = a1;
+    regs.rdx = a2;
+    regs.rcx = a3;
+    regs.r8  = a4;
+    regs.r9  = a5;
 
-    // PC (Instruction Pointer)
-    regs.pc = fn;
-    // LR (Link Register). Ставим 0, чтобы при возврате словить SIGSEGV
-    regs.regs[30] = 0;
+    // Выравниваем стек под 16 байт, кидаем туда 0 как адрес возврата
+    unsigned long rsp = (regs.rsp & ~0xFULL) - 8;
+    if (ptrace(PTRACE_POKEDATA, pid, rsp, 0) == -1) return 0;
+    regs.rsp = rsp;
+    regs.rip = fn;
 
     if (set_regs(pid, &regs) == -1) return 0;
     if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) return 0;
@@ -114,15 +110,14 @@ static unsigned long remote_call(pid_t pid, unsigned long fn,
     unsigned long ret = 0;
     if (WIFSTOPPED(status)) {
         int sig = WSTOPSIG(status);
-        // Ожидаем SIGSEGV (при возврате на 0) или SIGTRAP
+        // Ждем SIGSEGV от возврата на 0
         if (sig == SIGSEGV || sig == SIGTRAP) {
             if (get_regs(pid, &regs) == 0) {
-                ret = regs.regs[0]; // Возвращаемое значение
+                ret = regs.rax; // x86_64 возврат
             }
         }
     }
 
-    // Восстанавливаем оригинальные регистры
     set_regs(pid, &saved);
     return ret;
 }
@@ -156,7 +151,7 @@ int main(int argc, char **argv) {
     unsigned long mmap_addr   = target_lc + mmap_off;
 
     size_t plen = strlen(libpath) + 1;
-
+    
     // mmap(0, 0x1000, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
     unsigned long mem = remote_call(pid, mmap_addr, 0, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (!mem || mem == (unsigned long)-1) {
