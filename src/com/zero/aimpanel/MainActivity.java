@@ -101,8 +101,6 @@ public class MainActivity extends Activity {
             say("--- zeroaim ---");
             say("su: " + sh("id").trim());
 
-            // pidof может вернуть несколько PID через пробел (zygote + game).
-            // ps fallback тоже может отдать несколько строк. Берём первый числовой.
             String line = sh("pidof " + PKG).trim();
             if (line.isEmpty()) {
                 line = sh("ps -A | grep " + PKG + " | awk '{print $2}'").trim();
