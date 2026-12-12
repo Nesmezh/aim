@@ -99,18 +99,18 @@ static unsigned long remote_call(pid_t pid, unsigned long fn,
     regs.regs[3] = a3;
     regs.regs[4] = a4;
     regs.regs[5] = a5;
-    
+
     // PC (Instruction Pointer)
     regs.pc = fn;
     // LR (Link Register). Ставим 0, чтобы при возврате словить SIGSEGV
-    regs.regs[30] = 0; 
+    regs.regs[30] = 0;
 
     if (set_regs(pid, &regs) == -1) return 0;
     if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) return 0;
 
     int status = 0;
     if (waitpid(pid, &status, 0) == -1) return 0;
-    
+
     unsigned long ret = 0;
     if (WIFSTOPPED(status)) {
         int sig = WSTOPSIG(status);
@@ -121,7 +121,7 @@ static unsigned long remote_call(pid_t pid, unsigned long fn,
             }
         }
     }
-    
+
     // Восстанавливаем оригинальные регистры
     set_regs(pid, &saved);
     return ret;
@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     unsigned long mmap_addr   = target_lc + mmap_off;
 
     size_t plen = strlen(libpath) + 1;
-    
+
     // mmap(0, 0x1000, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
     unsigned long mem = remote_call(pid, mmap_addr, 0, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (!mem || mem == (unsigned long)-1) {
