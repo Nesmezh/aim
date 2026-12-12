@@ -32,8 +32,7 @@ public class MainActivity extends Activity {
 
         Button btn = new Button(this);
         btn.setText("INJECT");
-        
-        // Классический слушатель вместо лямбды
+
         btn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -102,12 +101,19 @@ public class MainActivity extends Activity {
             say("--- zeroaim ---");
             say("su: " + sh("id").trim());
 
-            String pid = sh("pidof " + PKG).trim();
-            if (pid.isEmpty()) {
-                pid = sh("ps -A | grep " + PKG + " | awk '{print $2}' | head -n1").trim();
+            // pidof может вернуть несколько PID через пробел (zygote + game).
+            // ps fallback тоже может отдать несколько строк. Берём первый числовой.
+            String line = sh("pidof " + PKG).trim();
+            if (line.isEmpty()) {
+                line = sh("ps -A | grep " + PKG + " | awk '{print $2}'").trim();
             }
-            if (pid.isEmpty() || !pid.matches("\\d+")) {
-                say("game not running"); return;
+            String pid = "";
+            for (String tok : line.split("\\s+")) {
+                if (tok.matches("\\d+")) { pid = tok; break; }
+            }
+            if (pid.isEmpty()) {
+                say("game not running");
+                return;
             }
             say("pid=" + pid);
 
